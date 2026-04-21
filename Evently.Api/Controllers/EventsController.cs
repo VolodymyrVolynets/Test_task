@@ -14,9 +14,31 @@ namespace Evently.Api.Controllers;
 public class EventsController(AppDbContext db, EventService eventService, BookingService bookingService) : ControllerBase
 {
     [HttpGet]
-    public async Task<IActionResult> GetEvents(CancellationToken ct)
+    public async Task<IActionResult> GetEvents(
+        [FromQuery] DateTime? from,
+        [FromQuery] DateTime? to,
+        [FromQuery] bool? hasAvailableSeats,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken ct = default)
     {
-        var events = await eventService.GetEventsAsync(ct);
+        if (page < 1)
+            return BadRequest("page must be >= 1");
+
+        if (pageSize < 1 || pageSize > 100)
+            return BadRequest("pageSize must be between 1 and 100");
+
+        if (from.HasValue && to.HasValue && from > to)
+            return BadRequest("'from' cannot be later than 'to'");
+
+        var events = await eventService.GetEventsAsync(
+            from,
+            to,
+            hasAvailableSeats,
+            page,
+            pageSize,
+            ct);
+
         return Ok(events);
     }
 

@@ -37,25 +37,24 @@ public class EventsController(AppDbContext db, EventService eventService, Bookin
         return CreatedAtAction(nameof(GetEvent), new { id = ev.Id }, ev);
     }
 
+    //istead of calling database to get bookins and then call again everytime in a loop we made just one call
     [HttpGet("{eventId:guid}/bookings")]
     [Authorize(Roles = "Admin")]
     public async Task<IActionResult> GetEventBookings(Guid eventId, CancellationToken ct)
     {
-        var bookings = await db.Bookings
+        var result = await db.Bookings
             .Where(b => b.EventId == eventId && b.Status == BookingStatus.Active)
+            .Join(
+                db.Users,
+                booking => booking.UserId,
+                user => user.Id,
+                (booking, user) => new AdminBookingResponse(
+                    booking.Id,
+                    user.Email,
+                    booking.SeatsCount,
+                    booking.TotalPrice,
+                    booking.CreatedAt))
             .ToListAsync(ct);
-
-        var result = new List<AdminBookingResponse>();
-        foreach (var booking in bookings)
-        {
-            var user = await db.Users.FindAsync(new object[] { booking.UserId }, ct);
-            result.Add(new AdminBookingResponse(
-                booking.Id,
-                user!.Email,
-                booking.SeatsCount,
-                booking.TotalPrice,
-                booking.CreatedAt));
-        }
 
         return Ok(result);
     }

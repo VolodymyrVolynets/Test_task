@@ -44,9 +44,38 @@ public class BookingService(AppDbContext db)
         return await MapToResponseAsync(booking, ct);
     }
 
-    public Task CancelBookingAsync(Guid bookingId, Guid requestingUserId, CancellationToken ct = default)
+    public async Task CancelBookingAsync(Guid bookingId, Guid requestingUserId, CancellationToken ct = default)
     {
-        throw new NotImplementedException();
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+        var booking = await db.Bookings
+            .FirstOrDefaultAsync(b => b.Id == bookingId, ct);
+
+        if (booking is null)
+            throw new Exception($"Booking with id '{bookingId}' was not found.");
+
+        if (booking.UserId != requestingUserId)
+            throw new Exception("Only the booking owner can cancel this booking.");
+
+        if (booking.Status == BookingStatus.Cancelled)
+            throw new Exception("Booking has already been cancelled.");
+
+        var eventEntity = await db.Events
+            .FirstOrDefaultAsync(e => e.Id == booking.EventId, ct);
+
+        if (eventEntity is null)
+            throw new Exception($"Event with id '{booking.EventId}' was not found.");
+
+        if (eventEntity.StartsAt <= DateTimeOffset.UtcNow.AddHours(2))
+            throw new Exception("Cancellation is not allowed less than 2 hours before the event starts.");
+
+        booking.Status = BookingStatus.Cancelled;
+        booking.CancelledAt = DateTimeOffset.UtcNow;
+
+        eventEntity.AvailableSeats += booking.SeatsCount;
+
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
     }
 
     public async Task<List<BookingResponse>> GetUserBookingsAsync(Guid userId, CancellationToken ct = default)

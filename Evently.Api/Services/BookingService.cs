@@ -14,16 +14,16 @@ public class BookingService(AppDbContext db)
         CancellationToken ct = default)
     {
         var @event = await db.Events.FindAsync(new object[] { request.EventId }, ct)
-                     ?? throw new Exception($"Event {request.EventId} not found.");
+                     ?? throw new BasicException($"Event {request.EventId} not found.", StatusCodes.Status404NotFound);
 
         if (@event.IsCancelled)
-            throw new Exception("Event is cancelled.");
+            throw new BasicException("Event is cancelled.", StatusCodes.Status409Conflict);
 
         if (@event.StartsAt <= DateTimeOffset.UtcNow)
-            throw new Exception("Event has already started.");
+            throw new BasicException("Event has already started.", StatusCodes.Status409Conflict);
 
         if (@event.AvailableSeats < request.SeatsCount)
-            throw new Exception("Not enough seats available.");
+            throw new BasicException("Not enough seats available.", StatusCodes.Status409Conflict);
 
         @event.AvailableSeats -= request.SeatsCount;
 
@@ -73,7 +73,7 @@ public class BookingService(AppDbContext db)
     {
         var ev = db.Events.Find(eventId);
         if (ev is null)
-            throw new Exception($"Event {eventId} not found.");
+            throw new BasicException($"Event {eventId} not found.", StatusCodes.Status404NotFound);
 
         var bookings = await db.Bookings
             .Where(b => b.EventId == eventId)

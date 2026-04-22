@@ -12,14 +12,25 @@ public class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logger) : IE
     {
         logger.LogError(exception, "Unhandled exception: {Message}", exception.Message);
 
-        httpContext.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        var statusCode = StatusCodes.Status500InternalServerError;
+        var title = "Internal Server Error";
+        var detail = "An unexpected error occurred.";
+
+        if (exception is BasicException basicException)
+        {
+            statusCode = basicException.StatusCode;
+            title = "Error";
+            detail = basicException.Message;
+        }
+
+        httpContext.Response.StatusCode = statusCode;
 
         await httpContext.Response.WriteAsJsonAsync(
             new ProblemDetails
             {
-                Title = "Internal Server Error",
-                Detail = exception.Message,
-                Status = StatusCodes.Status500InternalServerError
+                Title = title,
+                Detail = detail,
+                Status = statusCode
             },
             cancellationToken);
 

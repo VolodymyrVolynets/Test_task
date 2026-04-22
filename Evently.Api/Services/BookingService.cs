@@ -44,9 +44,40 @@ public class BookingService(AppDbContext db)
         return await MapToResponseAsync(booking, ct);
     }
 
-    public Task CancelBookingAsync(Guid bookingId, Guid requestingUserId, CancellationToken ct = default)
+    public async Task CancelBookingAsync(Guid bookingId, Guid requestingUserId, CancellationToken ct = default)
     {
-        throw new NotImplementedException();
+        //ussing transaction to gurantee completion
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        //find a booking
+        var booking = await db.Bookings
+            .FirstOrDefaultAsync(b => b.Id == bookingId, ct) 
+            ?? throw new Exception($"Booking with id '{bookingId}' was not found.");
+
+        //check if user is owner
+        if (booking.UserId != requestingUserId)
+            throw new Exception("Only the booking owner can cancel this booking.");
+
+        //check if not cancelled
+        if (booking.Status == BookingStatus.Cancelled)
+            throw new Exception("Booking has already been cancelled.");
+
+        //find event
+        var eventEntity = await db.Events
+            .FirstOrDefaultAsync(e => e.Id == booking.EventId, ct)
+                ?? throw new Exception($"Event with id '{booking.EventId}' was not found.");
+
+        //Check if event starting more than two hours
+        if (eventEntity.StartsAt <= DateTimeOffset.UtcNow.AddHours(2))
+            throw new Exception("Cancellation is not allowed less than 2 hours before the event starts.");
+
+        booking.Status = BookingStatus.Cancelled;
+        booking.CancelledAt = DateTimeOffset.Now;
+
+        eventEntity.AvailableSeats += booking.SeatsCount;
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
     }
 
     public async Task<List<BookingResponse>> GetUserBookingsAsync(Guid userId, CancellationToken ct = default)
@@ -69,32 +100,34 @@ public class BookingService(AppDbContext db)
         )).ToList();
     }
 
-    public async Task<BookingSummaryResponse> GetEventSummaryAsync(Guid eventId)
+    //Cacellation token added, getting event async, instead of manualy counting revenue pass request to db to count
+    public async Task<BookingSummaryResponse> GetEventSummaryAsync(Guid eventId, CancellationToken ct = default)
     {
-        var ev = db.Events.Find(eventId);
-        if (ev is null)
-            throw new Exception($"Event {eventId} not found.");
+        var ev = await db.Events
+        .AsNoTracking()
+        .FirstOrDefaultAsync(e => e.Id == eventId, ct)
+            ?? throw new Exception($"Event {eventId} not found.");
 
-        var bookings = await db.Bookings
-            .Where(b => b.EventId == eventId)
-            .ToListAsync();
+        var activeBookingsCount = await db.Bookings
+            .AsNoTracking()
+            .CountAsync(b => b.EventId == eventId && b.Status == BookingStatus.Active, ct);
 
-        var activeBookings = bookings.Where(b => b.Status == BookingStatus.Active).ToList();
-        var cancelledBookings = bookings.Where(b => b.Status == BookingStatus.Cancelled).ToList();
+        var cancelledBookingsCount = await db.Bookings
+            .AsNoTracking()
+            .CountAsync(b => b.EventId == eventId && b.Status == BookingStatus.Cancelled, ct);
 
-        decimal totalRevenue = 0;
-        foreach (var booking in activeBookings)
-            totalRevenue += booking.TotalPrice;
+        var totalRevenue = await db.Bookings
+            .AsNoTracking()
+            .Where(b => b.EventId == eventId && b.Status == BookingStatus.Active)
+            .SumAsync(b => (decimal?)b.TotalPrice, ct) ?? 0m;
 
-        var now = DateTime.Now;
-
-        await db.SaveChangesAsync();
+        var now = DateTimeOffset.UtcNow;
 
         return new BookingSummaryResponse(
             ev.Id,
             ev.Title,
-            activeBookings.Count,
-            cancelledBookings.Count,
+            activeBookingsCount,
+            cancelledBookingsCount,
             totalRevenue,
             ev.StartsAt > now
         );

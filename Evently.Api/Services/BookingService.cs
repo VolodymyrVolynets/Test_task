@@ -8,42 +8,52 @@ namespace Evently.Api.Services;
 
 public class BookingService(AppDbContext db)
 {
-    public async Task<BookingResponse> CreateBookingAsync(
-        Guid userId,
-        CreateBookingRequest request,
-        CancellationToken ct = default)
+    public async Task<BookingResponse> CreateBookingAsync(Guid userId, CreateBookingRequest request, CancellationToken ct = default)
     {
-        var @event = await db.Events.FindAsync(new object[] { request.EventId }, ct)
-                     ?? throw new Exception($"Event {request.EventId} not found.");
+        var now = DateTimeOffset.UtcNow;
 
-        if (@event.IsCancelled)
-            throw new Exception("Event is cancelled.");
+        //Create transactions to gurantee updating events database and booking database or nothing
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-        if (@event.StartsAt <= DateTimeOffset.UtcNow)
-            throw new Exception("Event has already started.");
+        //Instead of finding event and then removing avaliable seats, remove them in one sql request and return number of affected rows
+        var affectedRows = await db.Events
+            .Where(e =>
+                e.Id == request.EventId &&
+                !e.IsCancelled &&
+                e.StartsAt > now &&
+                e.AvailableSeats >= request.SeatsCount)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(
+                    e => e.AvailableSeats,
+                    e => e.AvailableSeats - request.SeatsCount),
+                ct);
 
-        if (@event.AvailableSeats < request.SeatsCount)
-            throw new Exception("Not enough seats available.");
+        if (affectedRows == 0)
+            throw new Exception("Event is unavailable, already started, cancelled, or does not have enough seats.");
 
-        @event.AvailableSeats -= request.SeatsCount;
+        var eventData = await db.Events
+            .AsNoTracking()
+            .FirstOrDefaultAsync(e => e.Id == request.EventId, ct)
+            ?? throw new Exception($"Event {request.EventId} not found.");
 
         var booking = new Booking
         {
             Id = Guid.NewGuid(),
             UserId = userId,
-            EventId = @event.Id,
+            EventId = eventData.Id,
             SeatsCount = request.SeatsCount,
-            TotalPrice = @event.PricePerSeat * request.SeatsCount,
+            TotalPrice = eventData.PricePerSeat * request.SeatsCount,
             Status = BookingStatus.Active,
-            CreatedAt = DateTimeOffset.UtcNow
+            CreatedAt = now
         };
 
         db.Bookings.Add(booking);
         await db.SaveChangesAsync(ct);
+        //transaction gurantee compliton everything or nothing
+        await tx.CommitAsync(ct);
 
         return await MapToResponseAsync(booking, ct);
     }
-
     public Task CancelBookingAsync(Guid bookingId, Guid requestingUserId, CancellationToken ct = default)
     {
         throw new NotImplementedException();
